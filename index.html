@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Nordsee-Lagebild Live</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+:root{--bg:#eef3f7;--tx:#12202b;--mu:#5b6b78;--card:#fff;--bd:#c9d5de;--g:#22a559;--y:#e8a900;--r:#d93a3a}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1a24;--tx:#e6eef4;--mu:#8fa3b2;--card:#162734;--bd:#2a4252}}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--tx);font:14px/1.35 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;display:flex;flex-direction:column;overflow:hidden;padding-top:env(safe-area-inset-top,0)}
+header{padding:8px 10px;position:relative;z-index:1000}
+#q{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font-size:16px}
+#res{position:absolute;left:10px;right:10px;top:54px;background:var(--card);border:1px solid var(--bd);border-radius:10px;display:none;max-height:50vh;overflow:auto;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+#res div{padding:9px 12px;border-bottom:1px solid var(--bd)}#res small{color:var(--mu)}
+.chips{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.chip{padding:5px 10px;border-radius:99px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font-size:13px;text-decoration:none}
+.chip.off{opacity:.45}
+#map{flex:1;min-height:200px;background:#cfe3ef}
+#hems{display:flex;gap:8px;padding:8px 10px}
+.h{flex:1;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:8px 10px;display:flex;gap:10px;align-items:center}
+.lamp{display:flex;flex-direction:column;gap:3px;background:#1b1f23;padding:4px;border-radius:8px}
+.lamp i{width:12px;height:12px;border-radius:50%;background:#444;display:block}
+.lamp i.on.g{background:var(--g)}.lamp i.on.y{background:var(--y)}.lamp i.on.r{background:var(--r)}
+.h b{display:block}.h span{color:var(--mu);font-size:12px;display:block}
+#st{color:var(--mu);font-size:11px;word-break:break-all;max-height:5.5em;overflow:auto;padding:0 10px calc(6px + env(safe-area-inset-bottom,0))}
+.hi{background:var(--r);color:#fff;border:2px solid #fff;border-radius:50%;width:22px;height:22px;text-align:center;line-height:20px;font-size:13px;font-weight:700}
+.leaflet-popup-content{font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <input id="q" placeholder="Schiff suchen: Name oder MMSI" autocomplete="off">
+  <div id="res"></div>
+  <div class="chips"><span class="chip" data-l="ships">Schiffe</span><span class="chip" data-l="heli">Hubschrauber</span><span class="chip" data-l="sea">Seezeichen</span><a class="chip" id="atlas" href="#" target="_blank" rel="noopener">Offshore Atlas ↗</a></div>
+</header>
+<div id="map"></div>
+<div id="hems"></div>
+<div id="st">Lade Daten …</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+/* ===== Konfiguration ===== */
+const ATLAS_API='https://api.ukcsdataatlas.com';
+const ADSB='https://api.adsb.lol/v2/point/54.2/7.8/150'; // Radius in nm
+const BASES=[{id:'norden',n:'Norden',lat:53.6,lon:7.2},{id:'spo',n:'St. Peter-Ording',lat:54.31,lon:8.62}];
+// Ampel-Schwellen (Annahmen, bitte anpassen): Windböen in kn, Sicht in m, Niederschlag mm/h
+const T={gustY:35,gustR:50,visY:5000,visR:1500,precY:2,precR:6};
+const HELI_TYPES=/^(EC[0-9]{2}|H1[0-9]{2}|H160|BK17|B06|B407|B412|AS[0-9]{2}|A109|A119|A139|A189|S76|S92|R44|R66|MI8|NH90|H47|H60|B429|EXPL)/i;
+
+/* ===== Karte ===== */
+const map=L.map('map',{center:[54.4,7.6],zoom:7,preferCanvas:true,zoomControl:true});
+const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
+osm.on('tileerror',()=>{status.map='Kacheln blockiert';setSt()});osm.on('tileload',()=>{if(status.map){status.map='OK';setSt()}});
+const sea=L.tileLayer('https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenSeaMap'}).addTo(map);
+const gShips=L.layerGroup().addTo(map),gHeli=L.layerGroup().addTo(map),gBase=L.layerGroup().addTo(map);
+const L_={ships:1,heli:1,sea:1};
+const $=s=>document.querySelector(s);
+const status={map:'',ais:'…',adsb:'…',wx:'…'};
+const setSt=()=>$('#st').textContent=`Karte: ${status.map||'…'} · AIS: ${status.ais} · ADS-B: ${status.adsb} · Wetter: ${status.wx} · Positionen nicht für Navigation oder Einsatzentscheidungen`;
+function upAtlas(){const c=map.getCenter();$('#atlas').href=`https://offshoredataatlas.com/#${map.getZoom()}/${c.lat.toFixed(2)}/${c.lng.toFixed(2)}`}
+map.on('moveend',upAtlas);upAtlas();
+
+/* ===== Schiffe (Offshore Data Atlas API) ===== */
+let vessels=[],selM=null;
+const num=v=>v==null||v===''?null:Number(v);
+function norm(o){let p=o;if(o&&o.geometry&&o.properties){p={...o.properties,lon:o.geometry.coordinates[0],lat:o.geometry.coordinates[1]}}
+const lat=num(p.lat??p.latitude??p.y),lon=num(p.lon??p.lng??p.longitude??p.x);if(lat==null||lon==null||isNaN(lat)||isNaN(lon))return null;
+return{lat,lon,mmsi:String(p.mmsi??p.MMSI??''),name:String(p.name??p.shipname??p.ship_name??p.vessel_name??'(ohne Name)').trim(),sog:num(p.sog??p.speed??p.speed_kn),cog:num(p.cog??p.course??p.heading),type:String(p.ship_type??p.vessel_type??p.type??p.shiptype??'')}}
+function arr(j){if(Array.isArray(j))return j;for(const k of['vessels','features','data','results','items'])if(Array.isArray(j[k]))return j[k];return[]}
+function col(t){t=t.toLowerCase();if(/tank/.test(t))return'#d65a4a';if(/cargo|fracht|bulk|container/.test(t))return'#4a8fd6';if(/passenger|ferry|f.hre/.test(t))return'#2fa88a';if(/tug|offshore|supply|service|crew/.test(t))return'#7b61c9';if(/fish/.test(t))return'#c9962a';return'#7f8c97'}
+async function loadShips(){try{const r=await fetch(ATLAS_API+'/api/ais/vessels');if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();
+vessels=arr(j).map(norm).filter(Boolean);status.ais=vessels.length?vessels.length+' Schiffe':'0 erkannt, Antwort: '+JSON.stringify(j).slice(0,250);drawShips()}catch(e){status.ais='Fehler ('+e.name+': '+e.message+')'}setSt()}
+function drawShips(){gShips.clearLayers();if(!L_.ships)return;vessels.forEach(v=>{const sel=v.mmsi&&v.mmsi===selM;
+const m=L.circleMarker([v.lat,v.lon],{radius:sel?8:4,weight:sel?3:1,color:sel?'#fff':'#0008',fillColor:col(v.type),fillOpacity:.9});
+m.bindPopup(()=>`<b>${v.name}</b><br>MMSI ${v.mmsi}<br>${v.type||''}<br>${v.sog!=null?v.sog+' kn':''} ${v.cog!=null?'· Kurs '+Math.round(v.cog)+'°':''}`);
+m.on('click',()=>{selM=v.mmsi});m.addTo(gShips)})}
+/* ===== Suche ===== */
+const q=$('#q'),res=$('#res');
+q.oninput=()=>{const t=q.value.trim().toLowerCase();if(t.length<2){res.style.display='none';return}
+const m=vessels.filter(v=>v.name.toLowerCase().includes(t)||v.mmsi.includes(t)).slice(0,8);
+res.innerHTML=m.length?m.map(v=>`<div data-m="${v.mmsi}" data-n="${v.name}">${v.name}<br><small>MMSI ${v.mmsi} ${v.type}</small></div>`).join(''):'<div><small>Kein Treffer in den aktuell geladenen Schiffen</small></div>';res.style.display='block'};
+res.onclick=e=>{const d=e.target.closest('[data-m]');if(!d)return;const v=vessels.find(x=>x.mmsi===d.dataset.m&&x.name===d.dataset.n);if(!v)return;selM=v.mmsi;res.style.display='none';q.value=v.name;map.setView([v.lat,v.lon],11);drawShips()};
+
+/* ===== Hubschrauber (adsb.lol) ===== */
+let helis=[];
+const isHeli=a=>a.category==='A7'||HELI_TYPES.test(a.t||'');
+async function loadHelis(){try{const r=await fetch(ADSB);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();
+helis=(j.ac||[]).filter(a=>a.lat!=null&&isHeli(a));status.adsb=helis.length+' Hubschrauber';drawHelis();wx.upd&&wx.upd()}catch(e){status.adsb='Fehler ('+e.name+': '+e.message+')'}setSt()}
+function drawHelis(){gHeli.clearLayers();if(!L_.heli)return;helis.forEach(a=>{const g=a.alt_baro==='ground';
+const ic=L.divIcon({className:'',html:`<div class="hi" style="${g?'background:#7f8c97':''}">✚</div>`,iconSize:[22,22]});
+L.marker([a.lat,a.lon],{icon:ic}).bindPopup(`<b>${(a.flight||'').trim()||a.r||a.hex}</b><br>${a.r||''} ${a.t||''}<br>${g?'am Boden':(a.alt_baro!=null?a.alt_baro+' ft':'')} ${a.gs!=null?'· '+Math.round(a.gs)+' kn':''}${a.track!=null?' · '+Math.round(a.track)+'°':''}`).addTo(gHeli)})}
+/* ===== Wetter + Ampel (Open-Meteo) ===== */
+const wx={d:{},upd:null};
+const km=(la1,lo1,la2,lo2)=>{const R=6371,r=Math.PI/180,a=Math.sin((la2-la1)*r/2)**2+Math.cos(la1*r)*Math.cos(la2*r)*Math.sin((lo2-lo1)*r/2)**2;return 2*R*Math.asin(Math.sqrt(a))};
+function rate(b){const w=wx.d[b.id];if(!w)return{s:'y',t:'Wetterdaten fehlen'};const why=[];let s='g';
+const bump=(l,txt)=>{why.push(txt);if(l==='r'||s==='g')s=l==='r'?'r':'y'};
+if(w.gust>=T.gustR)bump('r',`Böen ${Math.round(w.gust)} kn`);else if(w.gust>=T.gustY)bump('y',`Böen ${Math.round(w.gust)} kn`);
+if(w.vis<=T.visR)bump('r',`Sicht ${(w.vis/1000).toFixed(1)} km`);else if(w.vis<=T.visY)bump('y',`Sicht ${(w.vis/1000).toFixed(1)} km`);
+if(w.prec>=T.precR)bump('r',`Regen ${w.prec} mm/h`);else if(w.prec>=T.precY)bump('y',`Regen ${w.prec} mm/h`);
+const near=helis.filter(a=>a.alt_baro!=='ground'&&km(b.lat,b.lon,a.lat,a.lon)<25&&(a.gs||0)>30).length;
+if(near){why.push(near+' Hubschrauber in Basisnähe unterwegs');if(s==='g')s='y'}
+return{s,t:why.length?why.join(' · '):`Wetter unkritisch (Wind ${Math.round(w.wind)} kn, Sicht ${(w.vis/1000).toFixed(0)} km)`}}
+const LB={g:'Wetterlage günstig',y:'Eingeschränkt möglich',r:'Wetter kritisch'};
+wx.upd=()=>{$('#hems').innerHTML=BASES.map(b=>{const r=rate(b);return`<div class="h"><div class="lamp"><i class="${r.s=='r'?'on r':''}"></i><i class="${r.s=='y'?'on y':''}"></i><i class="${r.s=='g'?'on g':''}"></i></div><div><b>${b.n}</b><span>${LB[r.s]}</span><span>${r.t}</span></div></div>`}).join('');
+gBase.clearLayers();BASES.forEach(b=>{const r=rate(b);L.circleMarker([b.lat,b.lon],{radius:9,color:'#fff',weight:2,fillColor:getComputedStyle(document.documentElement).getPropertyValue('--'+r.s),fillOpacity:1}).bindTooltip(b.n,{permanent:true,direction:'right',offset:[8,0]}).addTo(gBase)})};
+async function loadWx(){try{await Promise.all(BASES.map(async b=>{const u=`https://api.open-meteo.com/v1/forecast?latitude=${b.lat}&longitude=${b.lon}&current=wind_speed_10m,wind_gusts_10m,visibility,precipitation&wind_speed_unit=kn`;const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status);const c=(await r.json()).current;wx.d[b.id]={wind:c.wind_speed_10m,gust:c.wind_gusts_10m,vis:c.visibility,prec:c.precipitation}}));status.wx='OK'}catch(e){status.wx='Fehler ('+e.name+': '+e.message+')'}wx.upd();setSt()}
+/* ===== Ebenen-Schalter ===== */
+document.querySelectorAll('.chip[data-l]').forEach(c=>c.onclick=()=>{const k=c.dataset.l;L_[k]=!L_[k];c.classList.toggle('off',!L_[k]);
+if(k==='sea')L_.sea?sea.addTo(map):map.removeLayer(sea);if(k==='ships')drawShips();if(k==='heli')drawHelis()});
+/* ===== Start ===== */
+setSt();wx.upd();loadWx();loadHelis();loadShips();
+setInterval(loadShips,30000);setInterval(loadHelis,15000);setInterval(loadWx,600000);
+</script>
+</body>
+</html>
