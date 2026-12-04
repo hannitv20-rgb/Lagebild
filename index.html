@@ -33,7 +33,7 @@ header{padding:8px 10px;position:relative;z-index:1000}
 <header>
   <input id="q" placeholder="Schiff suchen: Name oder MMSI" autocomplete="off">
   <div id="res"></div>
-  <div class="chips"><span class="chip" data-l="ships">Schiffe</span><span class="chip" data-l="heli">Hubschrauber</span><span class="chip" data-l="sea">Seezeichen</span><a class="chip" id="atlas" href="#" target="_blank" rel="noopener">Offshore Atlas ↗</a></div>
+  <div class="chips"><span class="chip" data-l="ships">Schiffe</span><span class="chip" data-l="heli">Hubschrauber</span><span class="chip" data-l="sea">Seezeichen</span><span class="chip" id="px">Proxy ⚙</span><a class="chip" id="atlas" href="#" target="_blank" rel="noopener">Offshore Atlas ↗</a></div>
 </header>
 <div id="map"></div>
 <div id="hems"></div>
@@ -42,6 +42,7 @@ header{padding:8px 10px;position:relative;z-index:1000}
 <script>
 /* ===== Konfiguration ===== */
 const ATLAS_API='https://api.ukcsdataatlas.com';
+let PX='';try{PX=(localStorage.getItem('px')||'').replace(/\/$/,'')}catch(e){}
 const ADSB='https://api.adsb.lol/v2/point/54.2/7.8/150'; // Radius in nm
 const BASES=[{id:'norden',n:'Norden',lat:53.6,lon:7.2},{id:'spo',n:'St. Peter-Ording',lat:54.31,lon:8.62}];
 // Ampel-Schwellen (Annahmen, bitte anpassen): Windböen in kn, Sicht in m, Niederschlag mm/h
@@ -69,7 +70,7 @@ const lat=num(p.lat??p.latitude??p.y),lon=num(p.lon??p.lng??p.longitude??p.x);if
 return{lat,lon,mmsi:String(p.mmsi??p.MMSI??''),name:String(p.name??p.shipname??p.ship_name??p.vessel_name??'(ohne Name)').trim(),sog:num(p.sog??p.speed??p.speed_kn),cog:num(p.cog??p.course??p.heading),type:String(p.ship_type??p.vessel_type??p.type??p.shiptype??'')}}
 function arr(j){if(Array.isArray(j))return j;for(const k of['vessels','features','data','results','items'])if(Array.isArray(j[k]))return j[k];return[]}
 function col(t){t=t.toLowerCase();if(/tank/.test(t))return'#d65a4a';if(/cargo|fracht|bulk|container/.test(t))return'#4a8fd6';if(/passenger|ferry|f.hre/.test(t))return'#2fa88a';if(/tug|offshore|supply|service|crew/.test(t))return'#7b61c9';if(/fish/.test(t))return'#c9962a';return'#7f8c97'}
-async function loadShips(){try{const r=await fetch(ATLAS_API+'/api/ais/vessels');if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();
+async function loadShips(){try{const r=await fetch(PX?PX+'/ais':ATLAS_API+'/api/ais/vessels');if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();
 vessels=arr(j).map(norm).filter(Boolean);status.ais=vessels.length?vessels.length+' Schiffe':'0 erkannt, Antwort: '+JSON.stringify(j).slice(0,250);drawShips()}catch(e){status.ais='Fehler ('+e.name+': '+e.message+')'}setSt()}
 function drawShips(){gShips.clearLayers();if(!L_.ships)return;vessels.forEach(v=>{const sel=v.mmsi&&v.mmsi===selM;
 const m=L.circleMarker([v.lat,v.lon],{radius:sel?8:4,weight:sel?3:1,color:sel?'#fff':'#0008',fillColor:col(v.type),fillOpacity:.9});
@@ -85,7 +86,7 @@ res.onclick=e=>{const d=e.target.closest('[data-m]');if(!d)return;const v=vessel
 /* ===== Hubschrauber (adsb.lol) ===== */
 let helis=[];
 const isHeli=a=>a.category==='A7'||HELI_TYPES.test(a.t||'');
-async function loadHelis(){try{const r=await fetch(ADSB);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();
+async function loadHelis(){try{const r=await fetch(PX?PX+'/heli':ADSB);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();
 helis=(j.ac||[]).filter(a=>a.lat!=null&&isHeli(a));status.adsb=helis.length+' Hubschrauber';drawHelis();wx.upd&&wx.upd()}catch(e){status.adsb='Fehler ('+e.name+': '+e.message+')'}setSt()}
 function drawHelis(){gHeli.clearLayers();if(!L_.heli)return;helis.forEach(a=>{const g=a.alt_baro==='ground';
 const ic=L.divIcon({className:'',html:`<div class="hi" style="${g?'background:#7f8c97':''}">✚</div>`,iconSize:[22,22]});
@@ -108,6 +109,7 @@ async function loadWx(){try{await Promise.all(BASES.map(async b=>{const u=`https
 /* ===== Ebenen-Schalter ===== */
 document.querySelectorAll('.chip[data-l]').forEach(c=>c.onclick=()=>{const k=c.dataset.l;L_[k]=!L_[k];c.classList.toggle('off',!L_[k]);
 if(k==='sea')L_.sea?sea.addTo(map):map.removeLayer(sea);if(k==='ships')drawShips();if(k==='heli')drawHelis()});
+$('#px').onclick=()=>{const v=prompt('Proxy-Adresse (Cloudflare Worker). Leer = direkte Abfrage',PX);if(v===null)return;PX=v.trim().replace(/\/$/,'');try{localStorage.setItem('px',PX)}catch(e){}loadShips();loadHelis()};
 /* ===== Start ===== */
 setSt();wx.upd();loadWx();loadHelis();loadShips();
 setInterval(loadShips,30000);setInterval(loadHelis,15000);setInterval(loadWx,600000);
